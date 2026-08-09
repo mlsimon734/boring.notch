@@ -46,9 +46,9 @@ enum WindowHeightMode: String, Defaults.Serializable {
 }
 
 enum SliderColorEnum: String, CaseIterable, Defaults.Serializable {
-    case white
-    case albumArt
-    case accent
+    case white = "White"
+    case albumArt = "Match album art"
+    case accent = "Accent color"
     
     var localizedString: String {
         switch self {
