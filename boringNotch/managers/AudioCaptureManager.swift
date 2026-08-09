@@ -16,12 +16,21 @@ import Darwin
 import Defaults
 import Foundation
 
+@MainActor
 protocol AudioCaptureLevelsConsumer: AnyObject {
     func audioCaptureManager(_ manager: AudioCaptureManager, didProduceLevels values: [Float])
 }
 
-final class AudioCaptureManager: ObservableObject {
-    static let shared = AudioCaptureManager()
+// This object deliberately spans several execution domains:
+// - lifecycle state is confined to lifecycleQueue
+// - FFT working buffers are confined to fftQueue
+// - band metadata is written during init or on lifecycleQueue, always before the FFT timer starts
+// - the audio callback only touches ring-buffer state under ringLock
+// - consumer snapshots are protected by levelsConsumerLock and delivered on MainActor
+// - Combine observation and @Published state are confined to MainActor
+// Keep new mutable state within one of those domains when extending the manager.
+final class AudioCaptureManager: ObservableObject, @unchecked Sendable {
+    @MainActor static let shared = AudioCaptureManager()
 
     static let barCount = 6
     private static let fftSize = 1024
@@ -40,9 +49,9 @@ final class AudioCaptureManager: ObservableObject {
         kAudioHardwareUnknownPropertyError
     ]
 
-    @Published private(set) var isCapturing: Bool = false
+    @MainActor @Published private(set) var isCapturing: Bool = false
 
-    private var cancellables = Set<AnyCancellable>()
+    @MainActor private var cancellables = Set<AnyCancellable>()
 
     private var tapObjectID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioDeviceID = 0
@@ -76,6 +85,7 @@ final class AudioCaptureManager: ObservableObject {
     private let lifecycleQueue = DispatchQueue(label: "com.boringnotch.audiocapture.lifecycle", qos: .userInitiated)
     private var fftTimer: DispatchSourceTimer?
 
+    @MainActor
     private init() {
         ringBuffer = UnsafeMutablePointer<Float>.allocate(capacity: Self.ringCapacity)
         ringBuffer.initialize(repeating: 0, count: Self.ringCapacity)
@@ -119,18 +129,21 @@ final class AudioCaptureManager: ObservableObject {
         ringBuffer.deallocate()
     }
 
+    @MainActor
     func setLevelsConsumer(_ consumer: AudioCaptureLevelsConsumer) {
         levelsConsumerLock.lock()
         defer { levelsConsumerLock.unlock() }
         levelsConsumers.add(consumer)
     }
 
+    @MainActor
     func clearLevelsConsumer(_ consumer: AudioCaptureLevelsConsumer) {
         levelsConsumerLock.lock()
         defer { levelsConsumerLock.unlock() }
         levelsConsumers.remove(consumer)
     }
 
+    @MainActor
     func latestLevelsSnapshot() -> [Float]? {
         levelsConsumerLock.lock()
         defer { levelsConsumerLock.unlock() }
@@ -154,6 +167,7 @@ final class AudioCaptureManager: ObservableObject {
 
     // MARK: - State observation
 
+    @MainActor
     private func observeState() {
         let music = MusicManager.shared
         let enabledPublisher = Defaults.publisher(.realtimeAudioWaveform)
@@ -161,24 +175,40 @@ final class AudioCaptureManager: ObservableObject {
             .prepend(Defaults[.realtimeAudioWaveform])
             .removeDuplicates()
 
+        // Capture targets are resolved to PIDs, so the same settings can describe a
+        // different set of processes after an app relaunches. Re-evaluate on process
+        // lifecycle too, not only when the settings themselves change.
+        let workspace = NSWorkspace.shared.notificationCenter
+        let processLifecyclePublisher = Publishers.Merge(
+            workspace.publisher(for: NSWorkspace.didLaunchApplicationNotification),
+            workspace.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+        )
+            .map { _ in () }
+            .prepend(())
+
         Publishers.CombineLatest4(
             music.$isPlaying.removeDuplicates(),
             music.$bundleIdentifier.removeDuplicates(),
             music.$audioCaptureBundleIdentifiers.removeDuplicates(),
             enabledPublisher
         )
+            .combineLatest(processLifecyclePublisher)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] isPlaying, bundleID, captureBundleIDs, enabled in
-                self?.evaluate(
-                    isPlaying: isPlaying,
-                    displayBundleID: bundleID,
-                    captureBundleIDs: captureBundleIDs,
-                    enabled: enabled
-                )
+            .sink { [weak self] state, _ in
+                let (isPlaying, bundleID, captureBundleIDs, enabled) = state
+                MainActor.assumeIsolated {
+                    self?.evaluate(
+                        isPlaying: isPlaying,
+                        displayBundleID: bundleID,
+                        captureBundleIDs: captureBundleIDs,
+                        enabled: enabled
+                    )
+                }
             }
             .store(in: &cancellables)
     }
 
+    @MainActor
     private func evaluate(
         isPlaying: Bool,
         displayBundleID: String?,
@@ -211,6 +241,7 @@ final class AudioCaptureManager: ObservableObject {
         }
     }
 
+    @MainActor
     private func resolvePIDs(displayBundleID: String, captureBundleIDs: [String]) -> [pid_t] {
         let displayApps = NSRunningApplication.runningApplications(withBundleIdentifier: displayBundleID)
         let displayNames = Set(displayApps.compactMap(\.localizedName))
@@ -245,6 +276,7 @@ final class AudioCaptureManager: ObservableObject {
         return pids.sorted()
     }
 
+    @MainActor
     private func shouldInclude(
         app: NSRunningApplication,
         requireDisplayAppTie: Bool,
@@ -259,6 +291,7 @@ final class AudioCaptureManager: ObservableObject {
         return displayNames.contains { localizedName.localizedCaseInsensitiveContains($0) }
     }
 
+    @MainActor
     private func belongsToDisplayApplication(
         _ app: NSRunningApplication,
         displayBundlePaths: Set<String>
@@ -274,6 +307,7 @@ final class AudioCaptureManager: ObservableObject {
         return displayBundlePaths.contains { pathContainsApp($0, candidatePath: executablePath) }
     }
 
+    @MainActor
     private func displayBundlePath(for app: NSRunningApplication) -> String? {
         if let bundlePath = app.bundleURL?.standardizedFileURL.path {
             return bundlePath
@@ -618,7 +652,7 @@ final class AudioCaptureManager: ObservableObject {
     }
 
     private func setCapturing(_ capturing: Bool) {
-        DispatchQueue.main.async { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self, self.isCapturing != capturing else { return }
             self.isCapturing = capturing
         }
@@ -779,17 +813,11 @@ final class AudioCaptureManager: ObservableObject {
         levelsConsumerLock.unlock()
         guard !consumers.isEmpty else { return }
 
-        let deliverLevels = { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
             for consumer in consumers {
                 consumer.audioCaptureManager(self, didProduceLevels: values)
             }
-        }
-
-        if Thread.isMainThread {
-            deliverLevels()
-        } else {
-            DispatchQueue.main.async(execute: deliverLevels)
         }
     }
 
