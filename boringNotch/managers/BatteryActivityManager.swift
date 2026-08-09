@@ -4,48 +4,28 @@ import IOKit.ps
 
 /// Manages and monitors battery status changes on the device
 /// - Note: This class uses the IOKit framework to monitor battery status
-class BatteryActivityManager {
+@MainActor
+final class BatteryActivityManager {
 
     static let shared = BatteryActivityManager()
 
-    var onBatteryLevelChange: ((Float) -> Void)?
-    var onMaxCapacityChange: ((Float?) -> Void)?
-    var onPowerModeChange: ((Bool) -> Void)?
-    var onPowerSourceChange: ((Bool) -> Void)?
-    var onChargingChange: ((Bool) -> Void)?
-    var onTimeToFullChargeChange: ((Int) -> Void)?
-    var onTimeToDischargeChange: ((Int) -> Void)?
+    var onBatteryLevelChange: (@MainActor (Float) -> Void)?
+    var onMaxCapacityChange: (@MainActor (Float?) -> Void)?
+    var onPowerModeChange: (@MainActor (Bool) -> Void)?
+    var onPowerSourceChange: (@MainActor (Bool) -> Void)?
+    var onChargingChange: (@MainActor (Bool) -> Void)?
+    var onTimeToFullChargeChange: (@MainActor (Int) -> Void)?
+    var onTimeToDischargeChange: (@MainActor (Int) -> Void)?
 
-    private var batterySource: CFRunLoopSource?
-    private var observers: [(BatteryEvent) -> Void] = []
-    private var previousBatteryInfo: BatteryInfo?
-    // actor-based queue to serialize notification delivery
-    private let notificationQueueActor = NotificationQueue()
-
-    /// An actor responsible for serializing and delivering events with a 1‑second delay.
-    private actor NotificationQueue {
-        private var queue: [BatteryEvent] = []
-        private var processing = false
-
-        /// Enqueue an event; the `deliver` closure is always invoked on the main actor.
-        func enqueue(_ event: BatteryEvent, deliver: @MainActor @escaping (BatteryEvent) -> Void) {
-            queue.append(event)
-            if !processing {
-                processing = true
-                Task { await process(deliver: deliver) }
-            }
-        }
-
-        private func process(deliver: @MainActor @escaping (BatteryEvent) -> Void) async {
-            while !queue.isEmpty {
-                let event = queue.removeFirst()
-                // pause between notifications
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await deliver(event)
-            }
-            processing = false
-        }
+    private struct ObserverEntry {
+        let id: UUID
+        let callback: @MainActor (BatteryEvent) -> Void
     }
+
+    private var observers: [ObserverEntry] = []
+    private var previousBatteryInfo: BatteryInfo?
+    private var pendingNotifications: [BatteryEvent] = []
+    private var notificationDeliveryTask: Task<Void, Never>?
 
     enum BatteryEvent {
         case powerSourceChanged(isPluggedIn: Bool)
@@ -77,43 +57,45 @@ class BatteryActivityManager {
 
     private init() {
         startMonitoring()
-        setupLowPowerModeObserver()
     }
-    
-    /// Setup observer for low power mode changes
-    private func setupLowPowerModeObserver() {
+
+    /// Called when low power mode is enabled or disabled.
+    /// `NSProcessInfoPowerStateDidChange` is posted on an arbitrary thread, so this
+    /// hops to the main actor before touching any of the manager's state.
+    @objc nonisolated private func lowPowerModeChanged() {
+        Task { @MainActor [weak self] in
+            self?.notifyBatteryChanges()
+        }
+    }
+
+    /// Starts monitoring battery changes
+    private func startMonitoring() {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(lowPowerModeChanged),
             name: NSNotification.Name.NSProcessInfoPowerStateDidChange,
             object: nil
         )
-    }
 
-    /// Called when low power mode is enabled or disabled
-    @objc private func lowPowerModeChanged() {
-        notifyBatteryChanges()
-    }
-    
-    /// Starts monitoring battery changes
-    private func startMonitoring() {
         guard let powerSource = IOPSNotificationCreateRunLoopSource({ context in
             guard let context = context else { return }
-            let manager = Unmanaged<BatteryActivityManager>.fromOpaque(context).takeUnretainedValue()
-            manager.notifyBatteryChanges()
+            // This source is installed only on CFRunLoopGetMain(), so IOKit invokes
+            // its callback on the main thread, which is the MainActor executor.
+            MainActor.assumeIsolated {
+                // Unretained is safe: the context is the `shared` singleton, which
+                // outlives the run loop source.
+                Unmanaged<BatteryActivityManager>
+                    .fromOpaque(context)
+                    .takeUnretainedValue()
+                    .notifyBatteryChanges()
+            }
         }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() else {
             return
         }
-        batterySource = powerSource
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), powerSource, .defaultMode)
-    }
 
-    /// Stops monitoring battery changes
-    private func stopMonitoring() {
-        if let powerSource = batterySource {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), powerSource, .defaultMode)
-            batterySource = nil
-        }
+        // The run loop retains the source and neither it nor this manager is ever
+        // torn down, so there is nothing to store or remove.
+        CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode)
     }
 
     /// Checks for changes in a property and notifies observers
@@ -198,42 +180,44 @@ class BatteryActivityManager {
         previousBatteryInfo = batteryInfo
 
         // Trigger optional callbacks
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.onBatteryLevelChange?(batteryInfo.currentCapacity)
-            self.onPowerSourceChange?(batteryInfo.isPluggedIn)
-            self.onChargingChange?(batteryInfo.isCharging)
-            self.onPowerModeChange?(batteryInfo.isInLowPowerMode)
-            self.onTimeToFullChargeChange?(batteryInfo.timeToFullCharge)
-            self.onTimeToDischargeChange?(batteryInfo.timeToDischarge)
-            self.onMaxCapacityChange?(batteryInfo.maxCapacity)
+        onBatteryLevelChange?(batteryInfo.currentCapacity)
+        onPowerSourceChange?(batteryInfo.isPluggedIn)
+        onChargingChange?(batteryInfo.isCharging)
+        onPowerModeChange?(batteryInfo.isInLowPowerMode)
+        onTimeToFullChargeChange?(batteryInfo.timeToFullCharge)
+        onTimeToDischargeChange?(batteryInfo.timeToDischarge)
+        onMaxCapacityChange?(batteryInfo.maxCapacity)
+    }
+
+    /// Enqueues a notification for ordered delivery with a one-second gap.
+    private func enqueueNotification(_ event: BatteryEvent) {
+        pendingNotifications.append(event)
+        guard notificationDeliveryTask == nil else { return }
+
+        notificationDeliveryTask = Task { [weak self] in
+            await self?.deliverPendingNotifications()
         }
     }
 
-    /// Enqueues a notification to be processed using the concurrency-based queue actor.
-    private func enqueueNotification(_ event: BatteryEvent) {
-        Task { @MainActor in
-            await notificationQueueActor.enqueue(event) { [weak self] ev in
-                self?.notifyObservers(event: ev)
-            }
+    private func deliverPendingNotifications() async {
+        // Cleared on every exit path, including cancellation -- leaving it set would
+        // wedge `enqueueNotification` and silently stop all future delivery.
+        defer { notificationDeliveryTask = nil }
+
+        while !pendingNotifications.isEmpty {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+
+            let event = pendingNotifications.removeFirst()
+            notifyObservers(event: event)
         }
     }
     
     /// Initializes the battery information when the manager starts
     /// - Returns: Current battery information
     func initializeBatteryInfo() -> BatteryInfo {
-        previousBatteryInfo = getBatteryInfo()
-        guard let batteryInfo = previousBatteryInfo else {
-            return BatteryInfo(
-                isPluggedIn: false,
-                isCharging: false,
-                currentCapacity: 0,
-                maxCapacity: nil,
-                isInLowPowerMode: false,
-                timeToFullCharge: 0,
-                timeToDischarge: 0
-            )
-        }
+        let batteryInfo = getBatteryInfo()
+        previousBatteryInfo = batteryInfo
         return batteryInfo
     }
 
@@ -353,34 +337,27 @@ class BatteryActivityManager {
     /// Adds an observer to listen to battery changes
     /// - Parameter observer: The observer closure to be called on battery events
     /// - Returns: The ID of the observer for later removal
-    func addObserver(_ observer: @escaping (BatteryEvent) -> Void) -> Int {
-        observers.append(observer)
-        return observers.count - 1
+    func addObserver(_ observer: @MainActor @escaping (BatteryEvent) -> Void) -> UUID {
+        let id = UUID()
+        observers.append(ObserverEntry(id: id, callback: observer))
+        return id
     }
 
     /// Removes an observer by its ID
     /// - Parameter id: The ID of the observer to be removed
-    func removeObserver(byId id: Int) {
-        guard id >= 0 && id < observers.count else { return }
-        observers.remove(at: id)
+    func removeObserver(byId id: UUID) {
+        observers.removeAll { $0.id == id }
     }
     
     /// Notifies all observers of a battery event
     /// - Parameter event: The battery event to notify
     private func notifyObservers(event: BatteryEvent) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            for observer in self.observers {
-                observer(event)
-            }
+        let callbacks = observers.map(\.callback)
+        for callback in callbacks {
+            callback(event)
         }
     }
-    
-    deinit {
-        stopMonitoring()
-        NotificationCenter.default.removeObserver(self)
-    }
-    
+
 }
 
 /// Struct to hold battery information
