@@ -1,17 +1,12 @@
 import Cocoa
-import Defaults
 import Foundation
-import IOKit.ps
 import SwiftUI
 
 /// A view model that manages and monitors the battery status of the device
-class BatteryStatusViewModel: ObservableObject {
+@MainActor
+final class BatteryStatusViewModel: ObservableObject {
 
-    private var wasCharging: Bool = false
-    private var powerSourceChangedCallback: IOPowerSourceCallbackType?
-    private var runLoopSource: Unmanaged<CFRunLoopSource>?
-
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
+    private let coordinator = BoringViewCoordinator.shared
 
     @Published private(set) var levelBattery: Float = 0.0
     @Published private(set) var maxCapacity: Float?
@@ -48,8 +43,7 @@ class BatteryStatusViewModel: ObservableObject {
         }
     }
 
-    private let managerBattery = BatteryActivityManager.shared
-    private var managerBatteryId: Int?
+    private var managerBatteryId: UUID?
 
     static let shared = BatteryStatusViewModel()
 
@@ -62,13 +56,13 @@ class BatteryStatusViewModel: ObservableObject {
 
     /// Sets up the initial power status by fetching battery information
     private func setupPowerStatus() {
-        let batteryInfo = managerBattery.initializeBatteryInfo()
+        let batteryInfo = BatteryActivityManager.shared.initializeBatteryInfo()
         updateBatteryInfo(batteryInfo)
     }
 
     /// Sets up the monitor to observe battery events
     private func setupMonitor() {
-        managerBatteryId = managerBattery.addObserver { [weak self] event in
+        managerBatteryId = BatteryActivityManager.shared.addObserver { [weak self] event in
             guard let self = self else { return }
             self.handleBatteryEvent(event)
         }
@@ -168,8 +162,9 @@ class BatteryStatusViewModel: ObservableObject {
 
     deinit {
         print("🔌 Cleaning up battery monitoring...")
-        if let managerBatteryId: Int = managerBatteryId {
-            managerBattery.removeObserver(byId: managerBatteryId)
+        guard let managerBatteryId else { return }
+        Task { @MainActor in
+            BatteryActivityManager.shared.removeObserver(byId: managerBatteryId)
         }
     }
 
