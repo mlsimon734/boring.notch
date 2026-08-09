@@ -504,11 +504,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func screenConfigurationDidChange() {
         let currentScreens = NSScreen.screens
 
+        // Frames go through a UUID-keyed dictionary rather than Set<CGRect>: CGRect's Hashable
+        // conformance is macOS 15+ while the deployment target is 14.0, so hashing one is an
+        // availability violation (and a hard error under the Swift 6 language mode). Dictionary
+        // equality is order-insensitive the way the Set comparison was, and unlike it, two
+        // displays that happen to share a frame stay distinct.
+        func framesByDisplay(_ screens: [NSScreen]) -> [String: CGRect] {
+            Dictionary(
+                screens.compactMap { screen in screen.displayUUID.map { ($0, screen.frame) } },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+
         let screensChanged =
             currentScreens.count != previousScreens?.count
             || Set(currentScreens.compactMap { $0.displayUUID })
                 != Set(previousScreens?.compactMap { $0.displayUUID } ?? [])
-            || Set(currentScreens.map { $0.frame }) != Set(previousScreens?.map { $0.frame } ?? [])
+            || framesByDisplay(currentScreens) != framesByDisplay(previousScreens ?? [])
 
         previousScreens = currentScreens
 
