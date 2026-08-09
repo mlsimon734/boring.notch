@@ -18,18 +18,12 @@ final class LunarManager {
     
     private var lastOSDHidden: Bool?
     private var eventListener: LunarEventListener?
+    private var desiredListening = false
+    private var listeningGeneration = 0
+    private var listeningTask: Task<Void, Never>?
     
     private init() {
         refreshAvailability()
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            Task {
-                _ = await XPCHelperClient.shared.setLunarOSDHidden(false)
-            }
-        }
     }
     
     // MARK: - Availability
@@ -46,26 +40,52 @@ final class LunarManager {
     // MARK: - Listening
     
     func startListening() {
-        if isListening { return }
+        guard !desiredListening else { return }
+        desiredListening = true
+        listeningGeneration += 1
+        let generation = listeningGeneration
 
         let listener = eventListener ?? LunarEventListener(manager: self)
         eventListener = listener
-
-        Task.detached { [weak self] in
-            guard let self else { return }
-            let started = await XPCHelperClient.shared.startLunarEventStream(listener: listener)
-            await MainActor.run {
-                self.isListening = started
-                self.isLunarAvailable = started
-            }
-        }
+        enqueueListeningTransition(listener: listener, generation: generation)
     }
-    
+
     func stopListening() {
-        Task.detached { [weak self] in
-            await XPCHelperClient.shared.stopLunarEventStream()
-            await MainActor.run {
-                self?.isListening = false
+        guard desiredListening || (isListening && listeningTask == nil) else { return }
+        desiredListening = false
+        listeningGeneration += 1
+        let generation = listeningGeneration
+        enqueueListeningTransition(listener: nil, generation: generation)
+    }
+
+    private func enqueueListeningTransition(listener: LunarEventListener?, generation: Int) {
+        let previousTask = listeningTask
+        listeningTask = Task.detached { [weak self] in
+            if let previousTask {
+                await previousTask.value
+            }
+            guard let self else { return }
+
+            let (shouldListen, currentGeneration) = await MainActor.run {
+                (self.desiredListening, self.listeningGeneration)
+            }
+            guard generation == currentGeneration else { return }
+            if shouldListen {
+                guard let listener else { return }
+                let started = await XPCHelperClient.shared.startLunarEventStream(listener: listener)
+                await MainActor.run {
+                    guard generation == self.listeningGeneration else { return }
+                    self.isListening = started
+                    self.isLunarAvailable = started
+                    self.listeningTask = nil
+                }
+            } else {
+                await XPCHelperClient.shared.stopLunarEventStream()
+                await MainActor.run {
+                    guard generation == self.listeningGeneration else { return }
+                    self.isListening = false
+                    self.listeningTask = nil
+                }
             }
         }
     }
@@ -74,6 +94,15 @@ final class LunarManager {
         guard hide != lastOSDHidden else { return }
         lastOSDHidden = hide
         Task { _ = await XPCHelperClient.shared.setLunarOSDHidden(hide) }
+    }
+
+    // Quit path: configureLunarOSD only fires and forgets, so restore explicitly and
+    // let the caller await the helper's acknowledgement.
+    @MainActor
+    func restoreLunarOSDBeforeTermination() async {
+        guard lastOSDHidden == true else { return }
+        lastOSDHidden = false
+        _ = await XPCHelperClient.shared.setLunarOSDHidden(false)
     }
 
     // MARK: - Brightness Handling

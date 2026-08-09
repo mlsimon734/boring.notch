@@ -89,6 +89,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    private var didReplyToTerminate = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            await LunarManager.shared.restoreLunarOSDBeforeTermination()
+            self.finishTermination(sender)
+        }
+        // Never let an unresponsive helper hold up quit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated { self?.finishTermination(sender) }
+        }
+        return .terminateLater
+    }
+
+    @MainActor
+    private func finishTermination(_ sender: NSApplication) {
+        guard !didReplyToTerminate else { return }
+        didReplyToTerminate = true
+        sender.reply(toApplicationShouldTerminate: true)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Flush debounced shelf persistence to avoid losing recent changes
         ShelfStateViewModel.shared.flushSync()
@@ -107,7 +128,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         cleanupWindows()
         BetterDisplayManager.shared.stopObserving()
         LunarManager.shared.stopListening()
-        LunarManager.shared.configureLunarOSD(hide: false)
         XPCHelperClient.shared.stopMonitoringAccessibilityAuthorization()
         
         observers.forEach { NotificationCenter.default.removeObserver($0) }
