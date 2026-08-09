@@ -38,6 +38,11 @@ final class BetterDisplayManager {
 
     private(set) var isBetterDisplayAvailable = false
     private(set) var brightnessValue: Float = 0.0
+    /// Upper bound of `brightnessValue`, as last reported by BetterDisplay's OSD events.
+    /// `brightnessValue` is in BetterDisplay's own units rather than 0...1, and the range
+    /// is whatever BetterDisplay says it is -- so this stays nil until an OSD event has
+    /// actually told us, and normalized conversions are refused until then.
+    private(set) var brightnessMaxValue: Float?
     private(set) var lastChangeAt: Date = .distantPast
     
     private let visibleDuration: TimeInterval = 1.2
@@ -149,6 +154,7 @@ final class BetterDisplayManager {
             
             await MainActor.run {
                 brightnessValue = Float(rawValue)
+                if maxVal > 0 { brightnessMaxValue = Float(maxVal) }
                 lastChangeAt = Date()
                 BoringViewCoordinator.shared.toggleSneakPeek(
                     status: true,
@@ -178,12 +184,22 @@ final class BetterDisplayManager {
     
     func adjustBrightness(by delta: Float) {
         guard isBetterDisplayAvailable else { return }
-        setBrightness(max(0, min(64, brightnessValue + delta)))
+        setBrightness(brightnessValue + delta)
     }
-    
+
+    /// Sets brightness from a normalized 0...1 fraction, which is what the notch's
+    /// sliders produce. Refused until BetterDisplay has reported its range, so a slider
+    /// drag can never be scaled by a guessed maximum.
+    func setBrightness(normalized fraction: Float) {
+        guard let brightnessMaxValue else { return }
+        setBrightness(fraction * brightnessMaxValue)
+    }
+
     func setBrightness(_ value: Float) {
         guard isBetterDisplayAvailable else { return }
-        let normalizedValue = max(0, min(64, value))
+        // 64 matches the clamp this used before the range was tracked; it only applies
+        // on the media-key path, before any OSD event has reported the real maximum.
+        let normalizedValue = max(0, min(brightnessMaxValue ?? 64, value))
         sendIntegrationRequest(commands: ["set"], parameters: ["brightness": "\(normalizedValue)"])
         DispatchQueue.main.async { [weak self] in
             self?.brightnessValue = normalizedValue

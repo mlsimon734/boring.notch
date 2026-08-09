@@ -45,13 +45,7 @@ struct InlineOSD: View {
                         .contentTransition(.interpolate)
                 } else {
                         HStack {
-                        DraggableProgressBar(value: $value, onChange: { v in
-                            if type == .volume {
-                                VolumeManager.shared.setAbsolute(Float32(v))
-                            } else if type == .brightness {
-                                BrightnessManager.shared.setAbsolute(value: Float32(v))
-                            }
-                        }, accentColor: accent, compact: true)
+                        OSDSlider(type: type, value: $value, accentColor: accent, compact: true)
                         .frame(maxWidth: .infinity)
                         if (type == .volume && value.isZero) {
                             Text("muted")

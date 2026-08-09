@@ -114,3 +114,73 @@ public struct DraggableProgressBar: View {
         }
     }
 }
+
+/// A `DraggableProgressBar` that knows which backend owns the value it is displaying.
+///
+/// Four views render OSD sliders (closed notch, inline, open notch, and the header). Each
+/// used to re-derive both "where does a drag write to" and "is this value writable at all"
+/// from `Defaults[.osdBrightnessSource]` / `Defaults[.osdVolumeSource]` — two chances per
+/// view to disagree with the other three. Both now come from `writer`, so the sliders that
+/// are disabled are exactly the ones with nowhere to write.
+struct OSDSlider: View {
+    let type: SneakContentType
+    @Binding var value: CGFloat
+    var accentColor: Color? = nil
+    var compact: Bool = false
+
+    @Default(.osdBrightnessSource) private var brightnessSource
+    @Default(.osdVolumeSource) private var volumeSource
+
+    var body: some View {
+        DraggableProgressBar(value: $value, onChange: write, accentColor: accentColor, compact: compact)
+            .disabled(writer == nil)
+    }
+
+    private enum Writer {
+        case systemVolume
+        case systemBrightness
+        case betterDisplayBrightness
+        case keyboardBacklight
+    }
+
+    /// The backend a drag would write to, or `nil` while this value is read-only.
+    private var writer: Writer? {
+        switch type {
+        case .volume:
+            // Neither BetterDisplay nor Lunar exposes a volume-write API.
+            return volumeSource == .builtin ? .systemVolume : nil
+        case .brightness:
+            switch brightnessSource {
+            case .builtin: return .systemBrightness
+            case .betterDisplay:
+                // BetterDisplay's values are in its own units and it reports the range on
+                // each OSD event, so until one has arrived there is nothing to scale a
+                // normalized drag by.
+                return BetterDisplayManager.shared.brightnessMaxValue == nil
+                    ? nil
+                    : .betterDisplayBrightness
+            case .lunar: return nil // Lunar reports brightness to us; it has no writer.
+            }
+        case .backlight:
+            return .keyboardBacklight
+        case .music, .battery, .download, .mic:
+            return nil
+        }
+    }
+
+    private func write(_ newValue: CGFloat) {
+        switch writer {
+        case .systemVolume:
+            VolumeManager.shared.setAbsolute(Float32(newValue))
+        case .systemBrightness:
+            BrightnessManager.shared.setAbsolute(value: Float32(newValue))
+        case .betterDisplayBrightness:
+            // The range lives in BetterDisplayManager, which learned it from BetterDisplay.
+            BetterDisplayManager.shared.setBrightness(normalized: Float(newValue))
+        case .keyboardBacklight:
+            KeyboardBacklightManager.shared.setAbsolute(value: Float32(newValue))
+        case nil:
+            break
+        }
+    }
+}
