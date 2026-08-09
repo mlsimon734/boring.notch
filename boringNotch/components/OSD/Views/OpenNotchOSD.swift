@@ -26,9 +26,7 @@ struct OpenNotchOSD: View {
             
             // Slider or Status Text
             if type != .mic {
-                 DraggableProgressBar(value: $value, onChange: { newVal in
-                     updateSystemValue(newVal)
-                 }, accentColor: accent, compact: true)
+                 OSDSlider(type: type, value: $value, accentColor: accent, compact: true)
                     .frame(maxWidth: .infinity)
             } else {
                 Text(value > 0 ? "Unmuted" : "Muted")
@@ -53,17 +51,6 @@ struct OpenNotchOSD: View {
                 .fill(Color.black)
                 .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
-    }
-    
-    func updateSystemValue(_ newVal: CGFloat) {
-        switch type {
-        case .volume:
-            VolumeManager.shared.setAbsolute(Float32(newVal))
-        case .brightness:
-            BrightnessManager.shared.setAbsolute(value: Float32(newVal))
-        default:
-            break
-        }
     }
 }
 

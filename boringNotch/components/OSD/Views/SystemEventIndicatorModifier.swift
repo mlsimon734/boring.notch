@@ -15,13 +15,12 @@ struct SystemEventIndicatorModifier: View {
     @Binding var icon: String
     @Binding var accent: Color?
     let showSlider: Bool = false
-    var sendEventBack: (CGFloat) -> Void
 
     var body: some View {
         HStack(spacing: 14) {
             OSDIconView(eventType: eventType, icon: icon, value: value, accent: accent)
             if (eventType != .mic) {
-                DraggableProgressBar(value: $value, accentColor: accent)
+                OSDSlider(type: eventType, value: $value, accentColor: accent)
                 if Defaults[.showClosedNotchOSDPercentage] {
                     Text("\(Int(value * 100))%")
                         .font(.system(size: 12, weight: .medium))
@@ -40,4 +39,3 @@ struct SystemEventIndicatorModifier: View {
         .imageScale(.large)
     }
 }
-
