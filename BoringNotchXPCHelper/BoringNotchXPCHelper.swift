@@ -147,7 +147,11 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         let mainDisplayID = CGMainDisplayID()
         var tmp: Float = 0
 
-        if displayServicesGetBrightness(displayID: mainDisplayID, out: &tmp) || ioServiceFor(displayID: mainDisplayID) != nil {
+        if displayServicesGetBrightness(displayID: mainDisplayID, out: &tmp) {
+            return mainDisplayID
+        }
+        if let io = ioServiceFor(displayID: mainDisplayID) {
+            IOObjectRelease(io)
             return mainDisplayID
         }
 
@@ -168,7 +172,16 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     @objc func isScreenBrightnessAvailable(with reply: @escaping (Bool) -> Void) {
         let displayID = brightnessDisplayID()
         var b: Float = 0
-        reply(displayServicesGetBrightness(displayID: displayID, out: &b) || ioServiceFor(displayID: displayID) != nil)
+        if displayServicesGetBrightness(displayID: displayID, out: &b) {
+            reply(true)
+            return
+        }
+        if let io = ioServiceFor(displayID: displayID) {
+            IOObjectRelease(io)
+            reply(true)
+            return
+        }
+        reply(false)
     }
 
     @objc func currentScreenBrightness(with reply: @escaping (NSNumber?) -> Void) {
@@ -206,6 +219,19 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         reply(false)
     }
     
+    /// - Parameter value: a *relative* step, not a target level.
+    ///
+    ///   `DisplayServicesSetBrightnessSmooth` adds its argument to the current level,
+    ///   accepts negatives, and clamps internally, so the delta is forwarded as-is.
+    ///   Measured twice, independently: from 0.3904, `smooth(0.05)` lands on 0.4404 and
+    ///   from 0.8808, `smooth(0.3904)` saturates at 1.0; on macOS 26.5.2 (arm64), from
+    ///   0.50, `smooth(-0.30)` settles at 0.20.
+    ///
+    ///   Do **not** "fix" this into `current + value` — that double-applies the delta and
+    ///   saturates brightness at 1.0. The asymmetry with the absolute IOKit fallback below
+    ///   reads like a bug and has already invited one incorrect fix. Its sibling
+    ///   `DisplayServicesSetBrightness`, used by `setScreenBrightness`, *is* absolute,
+    ///   which is why the IOKit path has to read-modify-write and this one does not.
     @objc func adjustScreenBrightness(by value: Float, with reply: @escaping (Bool) -> Void) {
         let displayID = brightnessDisplayID()
         if displayServicesSetBrightnessSmooth(displayID: displayID, value: value) {
