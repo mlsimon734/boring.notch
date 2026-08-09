@@ -42,10 +42,6 @@ class AudioSpectrum: NSView, AudioCaptureLevelsConsumer {
         setupBars()
     }
 
-    deinit {
-        attachedManager?.clearLevelsConsumer(self)
-    }
-
     private func setupBars() {
         let totalWidth = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing
         if frame.width < totalWidth {
