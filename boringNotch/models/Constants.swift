@@ -124,12 +124,17 @@ extension Notification.Name {
     static let accentColorChanged = Notification.Name("AccentColorChanged")
 }
 
-// Media controller types for selection in settings
+// Media controller types for selection in settings.
+// The explicit raw values are the strings shipped in v2.7-v2.7.3 and are what users
+// already have persisted. They are deliberately not derived from the case names --
+// changing them resets the user's selection on upgrade. Display strings live in
+// `localizedString`; this applies to `SneakPeekStyle`, `OptionKeyAction` and
+// `SliderColorEnum` too.
 enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializable {
-    case nowPlaying
-    case appleMusic
-    case spotify
-    case youtubeMusic
+    case nowPlaying = "Now Playing"
+    case appleMusic = "Apple Music"
+    case spotify = "Spotify"
+    case youtubeMusic = "YouTube Music"
     
     var id: String { self.rawValue }
 
@@ -149,8 +154,8 @@ enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializa
 
 // Sneak peek styles for selection in settings
 enum SneakPeekStyle: String, CaseIterable, Identifiable, Defaults.Serializable {
-    case standard
-    case inline
+    case standard = "Default"
+    case inline = "Inline"
     
     var id: String { self.rawValue }
     
@@ -166,9 +171,9 @@ enum SneakPeekStyle: String, CaseIterable, Identifiable, Defaults.Serializable {
 
 // Action to perform when Option (⌥) is held while pressing media keys
 enum OptionKeyAction: String, CaseIterable, Identifiable, Defaults.Serializable {
-    case openSettings
-    case showOSD
-    case none
+    case openSettings = "Open System Settings"
+    case showOSD = "Show HUD"
+    case none = "No Action"
 
     var id: String { self.rawValue }
     
@@ -291,14 +296,19 @@ extension Defaults.Keys {
     static let selectedDownloadIconStyle = Key<DownloadIconStyle>("selectedDownloadIconStyle", default: DownloadIconStyle.onlyAppIcon)
     
     // MARK: OSD
-    static let osdReplacement = Key<Bool>("osdReplacement", default: false)
-    static let inlineOSD = Key<Bool>("inlineOSD", default: false)
+    // The HUD -> OSD rename kept the original storage names on purpose: `hudReplacement`
+    // and `inlineHUD` shipped in v2.7-v2.7.3, so renaming the keys would silently reset
+    // those settings on upgrade. The `show*NotchHUD*` keys never shipped, but nightly
+    // builds wrote them, so they are preserved for the same reason. Do not "tidy" these
+    // strings to match the Swift names.
+    static let osdReplacement = Key<Bool>("hudReplacement", default: false)
+    static let inlineOSD = Key<Bool>("inlineHUD", default: false)
     static let enableGradient = Key<Bool>("enableGradient", default: false)
     static let systemEventIndicatorShadow = Key<Bool>("systemEventIndicatorShadow", default: false)
     static let systemEventIndicatorUseAccent = Key<Bool>("systemEventIndicatorUseAccent", default: false)
-    static let showOpenNotchOSD = Key<Bool>("showOpenNotchOSD", default: true)
-    static let showOpenNotchOSDPercentage = Key<Bool>("showOpenNotchOSDPercentage", default: true)
-    static let showClosedNotchOSDPercentage = Key<Bool>("showClosedNotchOSDPercentage", default: false)
+    static let showOpenNotchOSD = Key<Bool>("showOpenNotchHUD", default: true)
+    static let showOpenNotchOSDPercentage = Key<Bool>("showOpenNotchHUDPercentage", default: true)
+    static let showClosedNotchOSDPercentage = Key<Bool>("showClosedNotchHUDPercentage", default: false)
     // Option key modifier behaviour for media keys
     static let optionKeyAction = Key<OptionKeyAction>("optionKeyAction", default: OptionKeyAction.openSettings)
     // Brightness/volume/keyboard source selection
