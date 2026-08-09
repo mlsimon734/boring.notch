@@ -408,12 +408,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if Defaults[.sneakPeekStyles] == .inline {
                 let newStatus = !self.coordinator.expandingView.show
                 self.coordinator.toggleExpandingView(status: newStatus, type: .music)
-                KeyboardShortcuts.onKeyUp(for: .toggleSneakPeek) {
-                    self.coordinator.toggleSneakPeek(
-                        status: !self.coordinator.isAnySneakPeekShowing,
-                        type: .music
-                    )
-                }
             } else {
                 self.coordinator.toggleSneakPeek(
                     status: !self.coordinator.isAnySneakPeekShowing,
