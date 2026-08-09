@@ -12,23 +12,25 @@ import UniformTypeIdentifiers
 struct ShelfDropService {
     static func items(from providers: [NSItemProvider]) async -> [ShelfItem] {
         // Process providers concurrently for better performance with large drops
-        await withTaskGroup(of: ShelfItem?.self) { group in
-            for provider in providers {
+        await withTaskGroup(of: (Int, ShelfItem?).self) { group in
+            for (index, provider) in providers.enumerated() {
                 group.addTask {
-                    await processProvider(provider)
+                    (index, await processProvider(provider))
                 }
             }
             
-            var results: [ShelfItem] = []
-            results.reserveCapacity(providers.count)
+            var indexedResults: [(Int, ShelfItem)] = []
+            indexedResults.reserveCapacity(providers.count)
             
-            for await item in group {
+            for await (index, item) in group {
                 if let item = item {
-                    results.append(item)
+                    indexedResults.append((index, item))
                 }
             }
             
-            return results
+            return indexedResults
+                .sorted { $0.0 < $1.0 }
+                .map { $0.1 }
         }
     }
     
@@ -76,4 +78,3 @@ struct ShelfDropService {
         return (try? Bookmark(url: url))?.data
     }
 }
-
